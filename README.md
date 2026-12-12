@@ -234,6 +234,23 @@ require("paseo").setup {
 
 `:help paseo-configuration` has every option with its default.
 
+### Other machines
+
+Hosts the Paseo daemon already knows about (the ones `paseo host ls` lists)
+show up in Neovim with no extra config. The plugin asks the local daemon for
+them and connects to each one *through* it, so the address, password or
+pairing link never goes in your config. Register a machine once, on the
+daemon:
+
+```sh
+paseo host add '<pairing link from `paseo daemon pair` on the other machine>' --label desktop
+```
+
+With more than one host, the rail, `:Paseo workspaces` and the search list
+every host's work, and remote rows are marked with their host. Set
+`paseo.discover_hosts = false` to turn this off. To declare hosts yourself
+instead (or to add `paths` mappings), see `:help paseo-config.paseo.hosts`.
+
 ## Lua API
 
 ```lua

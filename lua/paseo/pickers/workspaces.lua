@@ -84,7 +84,7 @@ function M.open(opts)
 
   -- Start watching BEFORE the list draws, so the first paint shows "…"
   -- rather than a wrong "0 idle".
-  agents.watch(function() end)
+  agents.watch_visible(function() end)
   if not listening then
     listening = true
     -- Push, not polling: the status column updates while the list is open.
@@ -97,7 +97,7 @@ function M.open(opts)
     end)
   end
 
-  workspaces.list(function(list, err)
+  workspaces.list_visible(function(list, err)
     if err then
       return vim.notify("paseo: " .. err, vim.log.levels.ERROR)
     end

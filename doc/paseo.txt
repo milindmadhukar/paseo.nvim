@@ -925,6 +925,38 @@ paseo.hosts         Several daemons, by alias: >lua
                     actions use. Absent: one local host, from the keys
                     above.
 
+                    A connection is `local`, `direct` (`address`, and
+                    `password` if it has one), `relay` (`offer`: a pairing
+                    link, or a function returning one) or `routed`:
+                    `server_id`, reached THROUGH another host's daemon
+                    (`via`, an alias; default the local one). See
+                    |paseo-config.paseo.discover_hosts| for routed hosts
+                    you do not have to write down.
+                                           *paseo-config.paseo.discover_hosts*
+                                                                              
+paseo.discover_hosts
+                    Every host the LOCAL daemon manages -- what
+                    `paseo host ls` lists, and the app's host list -- joins
+                    the configured ones, reached through that daemon: no
+                    address, password or pairing link in your config. Add
+                    one once, on the daemon: >sh
+                      paseo host add '<pairing link>' --label desktop
+<                   and every client of that daemon has it. Hosts come and
+                    go live as the daemon's list changes. With more than one
+                    host the rail, |:Paseo-workspaces| and the search list
+                    every host's work, a remote row marked with its host.
+                    Default `true`. `false` turns it off; a table sets the
+                    `paths` every discovered host maps with: >lua
+                      discover_hosts = {
+                        paths = { { local_root = "~/src",
+                                    remote_root = "/home/me/src" } },
+                      },
+<                   A host in |paseo-config.paseo.hosts| with a `routed`
+                    connection to the same `server_id` (or one whose relay
+                    offer, or first connection, says it is that daemon)
+                    replaces the discovered one -- for its own `paths`,
+                    label or provider. `:checkhealth paseo` lists them.
+
 ------------------------------------------------------------------------------
 Surfaces ~
                                                      *paseo-config.ui.surface*

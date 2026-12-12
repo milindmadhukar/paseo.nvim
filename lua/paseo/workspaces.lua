@@ -230,31 +230,61 @@ function M.list(callback, host_id)
 end
 
 ---Every connected host's workspaces. One offline host does not blank the rest.
+---The hosts the local daemon manages are found first (|paseo.bridge.ensure_hosts|).
 function M.list_all(callback)
-  local left = hosts.count()
-  local out, errors = {}, {}
-  if left == 0 then
-    return callback(out, nil, errors)
-  end
-  for _, host in ipairs(hosts.all()) do
-    M.list(function(list, err)
-      if err then
-        errors[host.id] = err
-      else
-        vim.list_extend(out, list or {})
+  bridge.ensure_hosts(function()
+    local left = hosts.count()
+    local out, errors = {}, {}
+    if left == 0 then
+      return callback(out, nil, errors)
+    end
+    for _, host in ipairs(hosts.all()) do
+      M.list(function(list, err)
+        if err then
+          errors[host.id] = err
+        else
+          vim.list_extend(out, list or {})
+        end
+        left = left - 1
+        if left == 0 then
+          table.sort(out, function(a, b)
+            if a.hostId ~= b.hostId then
+              return a.hostId < b.hostId
+            end
+            if (a.group or "") ~= (b.group or "") then
+              return (a.group or "") < (b.group or "")
+            end
+            return (a.name or "") < (b.name or "")
+          end)
+          callback(out, nil, errors)
+        end
+      end, host.id)
+    end
+  end)
+end
+
+---What a list of workspaces SHOWS: every host's when there is more than one
+---(configured, or discovered from the local daemon), the one host's otherwise.
+---An error only when nothing came back at all; a host that is down while
+---another answers is left out, not fatal.
+---@param callback fun(list: paseo.PaseoWorkspace[]|nil, err: string|nil, errors: table<string, string>|nil)
+function M.list_visible(callback)
+  bridge.ensure_hosts(function()
+    if not hosts.multiple() then
+      return M.list(callback)
+    end
+    M.list_all(function(list, _, errors)
+      if #list == 0 and next(errors) then
+        local parts = {}
+        for id, err in pairs(errors) do
+          parts[#parts + 1] = id .. ": " .. err
+        end
+        table.sort(parts)
+        return callback(nil, table.concat(parts, "; "), errors)
       end
-      left = left - 1
-      if left == 0 then
-        table.sort(out, function(a, b)
-          if a.hostId ~= b.hostId then
-            return a.hostId < b.hostId
-          end
-          return (a.name or "") < (b.name or "")
-        end)
-        callback(out, nil, errors)
-      end
-    end, host.id)
-  end
+      callback(list, nil, errors)
+    end)
+  end)
 end
 
 -- ----------------------------------------------------------------- creating

@@ -189,6 +189,38 @@ local function check_paseo()
   else
     info "sidecar not running (it starts on the first request)"
   end
+
+  -- Hosts the local daemon manages (`paseo host ls`, the app's host list),
+  -- reached through it. Only known once the sidecar has asked.
+  local hosts = require "paseo.hosts"
+  if not hosts.discovery() then
+    info "host discovery is off (paseo.discover_hosts = false)"
+    return
+  end
+  local any = false
+  for _, host in ipairs(hosts.all()) do
+    if host.discovered then
+      any = true
+      local line = ("host %s (%s), through %s: %s"):format(
+        host.label or host.id,
+        host.server_id or "?",
+        host.connections[1].via or "the local daemon",
+        host.remote_status or "unknown"
+      )
+      if host.remote_status == "online" then
+        ok(line)
+      else
+        warn(line .. (host.remote_error and (" -- " .. host.remote_error) or ""))
+      end
+    end
+  end
+  if not any then
+    if bridge.running() then
+      info "the local daemon manages no other hosts; add one with `paseo host add <pairing link or host:port>`"
+    else
+      info "the hosts the local daemon manages are listed once the sidecar has started"
+    end
+  end
 end
 
 ---Pasting an image needs a helper. Neovim's own clipboard is text, so a

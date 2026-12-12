@@ -139,18 +139,32 @@ end
 ---Watch every configured host. Failures are reported per host and do not stop peers.
 function M.watch_all(callback)
   callback = callback or function() end
-  local left = hosts.count()
-  if left == 0 then
-    return callback(nil)
-  end
-  for _, host in ipairs(hosts.all()) do
-    M.watch(function()
-      left = left - 1
-      if left == 0 then
-        callback(nil)
-      end
-    end, host.id)
-  end
+  bridge.ensure_hosts(function()
+    local left = hosts.count()
+    if left == 0 then
+      return callback(nil)
+    end
+    for _, host in ipairs(hosts.all()) do
+      M.watch(function()
+        left = left - 1
+        if left == 0 then
+          callback(nil)
+        end
+      end, host.id)
+    end
+  end)
+end
+
+---Watch what a list SHOWS: every host when there are several, else the one.
+---@param callback? fun(err: string|nil)
+function M.watch_visible(callback)
+  callback = callback or function() end
+  bridge.ensure_hosts(function()
+    if hosts.multiple() then
+      return M.watch_all(callback)
+    end
+    M.watch(callback)
+  end)
 end
 
 ---Call `fn(agents, host_id)` when agents LEAVE the directory: archived or

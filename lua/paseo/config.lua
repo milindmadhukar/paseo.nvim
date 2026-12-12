@@ -44,6 +44,17 @@ local M = {}
 ---@field default_host string? Configured host alias used by directory-based actions.
 ---@field hosts table<string, paseo.Config.Host>? Declarative daemon hosts. When
 ---                        absent the legacy keys above form one implicit local host.
+---@field discover_hosts boolean|paseo.Config.Discover? Add every host the LOCAL
+---                        daemon manages (`paseo host ls`, the app's host list)
+---                        and reach each one through it: no address, password
+---                        or pairing link here. Default true. A table carries
+---                        the `paths` every discovered host maps with; a host
+---                        in `hosts` with a `routed` connection to the same
+---                        `server_id` replaces the discovered one.
+
+---@class paseo.Config.Discover
+---@field enabled boolean?
+---@field paths paseo.Config.PathMap[]?
 
 ---@class paseo.Config.Host
 ---@field label string?
@@ -53,8 +64,11 @@ local M = {}
 
 ---@class paseo.Config.Connection
 ---@field id string?
----@field type "local"|"direct"|"relay"
+---@field type "local"|"direct"|"relay"|"routed"
 ---@field address string? Direct host:port or ws(s) URL.
+---@field server_id string? routed: the daemon to reach, by its serverId.
+---@field via string? routed: the host alias whose daemon carries the route;
+---                   default the local one.
 ---@field tls boolean?
 ---@field password string|fun(): string?
 ---@field offer string|fun(): string?
@@ -365,6 +379,7 @@ local defaults = {
     -- nil-valued: absent means "work it out", and a discovered endpoint is
     -- right on a host that moved the daemon. Set `url` to pin it.
     prewarm = true,
+    discover_hosts = true,
   },
 
   ui = {
@@ -704,6 +719,16 @@ function M.setup(opts)
     config.ui.native.hints.rail = legacy_hints
   end
 
+  vim.validate("paseo.discover_hosts", config.paseo.discover_hosts, function(v)
+    return type(v) == "boolean" or type(v) == "table"
+  end, "a boolean or { enabled?, paths? }")
+  if type(config.paseo.discover_hosts) == "table" then
+    for i, mapping in ipairs(config.paseo.discover_hosts.paths or {}) do
+      local at = ("paseo.discover_hosts.paths[%d]"):format(i)
+      vim.validate(at .. ".local_root", mapping.local_root, "string")
+      vim.validate(at .. ".remote_root", mapping.remote_root, "string")
+    end
+  end
   vim.validate("paseo.hosts", config.paseo.hosts, function(v)
     return v == nil or type(v) == "table"
   end, "a table keyed by host alias")
@@ -727,9 +752,14 @@ function M.setup(opts)
         local at = ("paseo.hosts.%s.connections[%d]"):format(alias, i)
         vim.validate(at, connection, "table")
         vim.validate(at .. ".type", connection.type, function(v)
-          return v == "local" or v == "direct" or v == "relay"
-        end, '"local", "direct", or "relay"')
-        if connection.type == "direct" then
+          return v == "local" or v == "direct" or v == "relay" or v == "routed"
+        end, '"local", "direct", "relay", or "routed"')
+        if connection.type == "routed" then
+          vim.validate(at .. ".server_id", connection.server_id, "string")
+          vim.validate(at .. ".via", connection.via, function(v)
+            return v == nil or (type(v) == "string" and config.paseo.hosts[v] ~= nil and v ~= alias)
+          end, "another configured host alias")
+        elseif connection.type == "direct" then
           vim.validate(at .. ".address", connection.address, "string")
         elseif connection.type == "relay" then
           vim.validate(at .. ".offer", connection.offer, function(v)

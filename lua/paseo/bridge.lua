@@ -298,6 +298,38 @@ end
 ---@param connection table
 ---@param callback fun(options: table|nil, err: string|nil)
 local function connection_options(state, host, connection, callback)
+  if connection.type == "routed" then
+    -- Reached THROUGH another host's daemon: dial that one the way it is
+    -- always dialled, then ask it for a route. Its own candidates are tried
+    -- in order, the one it is connected on first.
+    local via = hosts.get(connection.via) or hosts.get(hosts.local_id())
+    if not via or via.id == host.id then
+      return callback(nil, "no host to route through")
+    end
+    local candidates = {}
+    for _, candidate in ipairs(via.connections) do
+      if candidate.type ~= "routed" then
+        if candidate.id == via.active_connection then
+          table.insert(candidates, 1, candidate)
+        else
+          candidates[#candidates + 1] = candidate
+        end
+      end
+    end
+    if #candidates == 0 then
+      return callback(nil, via.id .. " has no connection to route through")
+    end
+    return connection_options(state, via, candidates[1], function(options, err)
+      if not options then
+        return callback(nil, err)
+      end
+      -- A relay offer's identity is the ORIGIN's; what must answer at the
+      -- end of the route is the routed host.
+      options.expectedServerId = connection.server_id
+      options.route = { serverId = connection.server_id }
+      callback(options, nil)
+    end)
+  end
   if connection.type ~= "local" then
     local options, err = hosts.connection_options(connection)
     return callback(options, err)
@@ -371,9 +403,81 @@ local function connect_next(state, host, index, errors)
         active_connection = connection.id,
         latency = math.max(0, vim.uv.now() - began),
       })
-      settle(state, nil)
+      M._discover(host, function()
+        settle(state, nil)
+      end)
     end, host.id)
   end)
+end
+
+---Apply a host directory from `via`'s daemon, and stop the sidecars of any
+---host that left it.
+---@param directory table
+---@param via string
+local function apply_hosts(directory, via)
+  for _, alias in ipairs(hosts.set_discovered(directory, via)) do
+    if states[alias] and states[alias].handle then
+      M.stop(100, alias)
+    end
+  end
+end
+
+local following_hosts = false
+
+---After the discovering host connects: learn, and then follow, the hosts its
+---daemon manages. `done` runs once the first answer is in -- so whoever was
+---waiting on this host's start sees the others too -- or after a short wait,
+---because a daemon that never answers must not hold up the one that did.
+---@param host paseo.Host
+---@param done fun()
+function M._discover(host, done)
+  if not hosts.discovery() or host.id ~= hosts.local_id() then
+    return done()
+  end
+  if not following_hosts then
+    following_hosts = true
+    M.on("hosts", function(payload)
+      apply_hosts(payload, payload.hostId)
+    end)
+  end
+  local finished = false
+  local function finish()
+    if not finished then
+      finished = true
+      done()
+    end
+  end
+  local timer = vim.defer_fn(finish, M.DISCOVER_WAIT)
+  M.request("hosts.follow", {}, function(err, directory)
+    pcall(function()
+      timer:stop()
+      timer:close()
+    end)
+    if not err and directory then
+      apply_hosts(directory, host.id)
+    elseif err then
+      vim.notify("paseo: listing the daemon's hosts: " .. err, vim.log.levels.DEBUG)
+    end
+    finish()
+  end, host.id)
+end
+
+---How long a start waits on the host directory before going on without it.
+M.DISCOVER_WAIT = 3000
+
+---Run `fn` once the hosts the local daemon manages are known: the local host
+---is started (which discovers them) when discovery is on, and at once when
+---it is off. Errors starting it are not `fn`'s: the configured hosts are
+---still there to list.
+---@param fn fun()
+function M.ensure_hosts(fn)
+  local id = hosts.discovery() and hosts.local_id()
+  if not id then
+    return fn()
+  end
+  M.ensure(function()
+    fn()
+  end, id)
 end
 
 ---Start one host runtime and connect it using that profile's ordered candidates.
