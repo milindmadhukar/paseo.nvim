@@ -28,6 +28,7 @@
 local icons = require "paseo.ui.icons"
 local render = require "paseo.ui.render"
 local widgets = require "paseo.ui.widgets"
+local hosts = require "paseo.hosts"
 
 local api = vim.api
 
@@ -367,8 +368,8 @@ function M.load(done, opts)
   -- And the agents, which the rail draws from as much as from the list.
   -- Nothing else on the Paseo tab is sure to have asked, and without it the
   -- rail would have no statuses to show.
-  pcall(require("paseo.agents").watch)
-  ws.list(function(list, err)
+  pcall(require("paseo.agents").watch_visible)
+  ws.list_visible(function(list, err)
     vim.schedule(function()
       if cache.root ~= root then
         return
@@ -953,6 +954,12 @@ function M.build(width)
     -- section does, and a word for it takes a narrow rail's room from the
     -- title.
     local after = {}
+    -- Which machine, once there is more than one: a remote host's label,
+    -- muted after the title. The local host's work is unmarked.
+    local host = ws.hostId and hosts.get(ws.hostId)
+    if host and not host.local_host and hosts.multiple() then
+      after[#after + 1] = { " " .. (host.label or host.id), "PaseoTreeMeta" }
+    end
     local ws_line = emit(
       { kind = "workspace", ws = ws, depth = 0, open = open, key = key, path = { key } },
       {},

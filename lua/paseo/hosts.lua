@@ -114,6 +114,9 @@ function M.connection_options(connection)
   if connection.type == "relay" then
     return offer(connection.offer)
   end
+  if connection.type == "routed" then
+    return nil, "routed connections are resolved by paseo.bridge"
+  end
   return nil, "local connections are resolved by paseo.daemon"
 end
 
@@ -137,6 +140,40 @@ local function legacy()
   }
 end
 
+local function path_maps(raw)
+  local mappings = {}
+  for _, mapping in ipairs(raw or {}) do
+    mappings[#mappings + 1] = {
+      local_root = clean(mapping.local_root),
+      remote_root = mapping.remote_root:gsub("/+$", ""),
+    }
+  end
+  table.sort(mappings, function(a, b)
+    return #a.local_root > #b.local_root
+  end)
+  return mappings
+end
+
+---Discovered hosts, by alias. Kept apart from `profiles` so a `setup()` --
+---which rebuilds every CONFIGURED host -- does not forget them.
+---@type table<string, paseo.Host>
+local discovered = {}
+
+local function reorder()
+  order = {}
+  for id in pairs(profiles) do
+    order[#order + 1] = id
+  end
+  table.sort(order, function(a, b)
+    -- Configured hosts first, as they were; discovered ones after, by name.
+    local da, db = profiles[a].discovered == true, profiles[b].discovered == true
+    if da ~= db then
+      return db
+    end
+    return a < b
+  end)
+end
+
 ---Rebuild profiles after setup. Runtime fields survive when aliases survive.
 function M.setup()
   local old = profiles
@@ -155,16 +192,7 @@ function M.setup()
         local_host = local_host or copy.type == "local"
         connections[#connections + 1] = copy
       end
-      local mappings = {}
-      for _, mapping in ipairs(raw.paths or {}) do
-        mappings[#mappings + 1] = {
-          local_root = clean(mapping.local_root),
-          remote_root = mapping.remote_root:gsub("/+$", ""),
-        }
-      end
-      table.sort(mappings, function(a, b)
-        return #a.local_root > #b.local_root
-      end)
+      local mappings = path_maps(raw.paths)
       local previous = old[alias] or {}
       profiles[alias] = {
         id = alias,
@@ -185,6 +213,18 @@ function M.setup()
     end
     table.sort(order)
   end
+  -- Discovered hosts outlive a setup(), unless discovery is now off or a
+  -- configured host took the alias.
+  local discovery = M.discovery()
+  for alias, host in pairs(discovered) do
+    if discovery and not profiles[alias] then
+      host.paths = path_maps(discovery.paths)
+      profiles[alias] = host
+    else
+      discovered[alias] = nil
+    end
+  end
+  reorder()
   selected = config.get().paseo.default_host or selected
   if not selected or not profiles[selected] then
     selected = profiles["local"] and "local" or order[1]
@@ -198,6 +238,162 @@ local function ensure_setup()
   if #order == 0 then
     M.setup()
   end
+end
+
+---Discovery settings, or nil when it is off.
+---@return { paths: table[] }|nil
+function M.discovery()
+  local value = config.get().paseo.discover_hosts
+  if value == false then
+    return nil
+  end
+  if type(value) == "table" then
+    if value.enabled == false then
+      return nil
+    end
+    return { paths = value.paths or {} }
+  end
+  return { paths = {} }
+end
+
+---The host whose daemon is asked for the others: the first LOCAL one. A
+---remote daemon's host list is that machine's business.
+---@return string|nil
+function M.local_id()
+  ensure_setup()
+  for _, id in ipairs(order) do
+    local host = profiles[id]
+    if host.local_host and not host.discovered then
+      return id
+    end
+  end
+end
+
+---Every serverId a configured host already answers for. Discovering one of
+---those again would list the same machine's work twice.
+local function claimed()
+  local out = {}
+  for _, host in pairs(profiles) do
+    if not host.discovered then
+      if host.server_id then
+        out[host.server_id] = true
+      end
+      for _, connection in ipairs(host.connections) do
+        if connection.type == "routed" and connection.server_id then
+          out[connection.server_id] = true
+        elseif connection.type == "relay" then
+          local ok, options = pcall(offer, connection.offer)
+          if ok and options and options.expectedServerId then
+            out[options.expectedServerId] = true
+          end
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function slug(label)
+  local out = (label or ""):lower():gsub("[^%w._-]+", "-"):gsub("^-+", ""):gsub("-+$", "")
+  return out ~= "" and out or nil
+end
+
+---Replace the discovered hosts with what `via`'s daemon says it manages.
+---
+---The directory is the sidecar's `hosts.list`/`hosts.follow` shape, always
+---WHOLE: anything not in it is gone. A host keeps its alias, connection state
+---and table identity for as long as it stays, so a sidecar already routed to
+---it is not disturbed by a status change on another.
+---@param directory table|nil  { supported, self, hosts = { {serverId, label, enabled, status, error}... } }
+---@param via string           the host whose daemon answered
+---@return string[] removed     aliases that went away, for the caller to stop
+function M.set_discovered(directory, via)
+  ensure_setup()
+  local discovery = M.discovery()
+  local by_server = {}
+  for _, host in pairs(discovered) do
+    by_server[host.server_id] = host
+  end
+
+  local keep = {}
+  if discovery and type(directory) == "table" and directory.supported then
+    local taken = claimed()
+    if directory.self and directory.self.serverId then
+      taken[directory.self.serverId] = true
+    end
+    local entries = vim.deepcopy(directory.hosts or {})
+    table.sort(entries, function(a, b)
+      return (a.serverId or "") < (b.serverId or "")
+    end)
+    for _, entry in ipairs(entries) do
+      local server_id = entry.serverId
+      if server_id and entry.enabled ~= false and not taken[server_id] then
+        taken[server_id] = true
+        local host = by_server[server_id]
+        if not host then
+          local alias = slug(entry.label) or server_id
+          if (profiles[alias] and not profiles[alias].discovered) or keep[alias] then
+            alias = server_id
+          end
+          host = {
+            id = alias,
+            connections = { {
+              id = "routed",
+              type = "routed",
+              server_id = server_id,
+              via = via,
+            } },
+            local_host = false,
+            discovered = true,
+            -- Known before it connects: the directory says who it is, and
+            -- bridge.lua refuses a route that answers as anyone else.
+            server_id = server_id,
+            status = "idle",
+          }
+        end
+        host.label = entry.label or server_id
+        host.paths = path_maps(discovery.paths)
+        host.connections[1].via = via
+        host.remote_status = entry.status
+        host.remote_error = entry.error
+        keep[host.id] = host
+      end
+    end
+  end
+
+  local removed = {}
+  for alias in pairs(discovered) do
+    if not keep[alias] then
+      removed[#removed + 1] = alias
+      if profiles[alias] and profiles[alias].discovered then
+        profiles[alias] = nil
+      end
+    end
+  end
+  local was_multiple = #order > 1
+  discovered = keep
+  for alias, host in pairs(keep) do
+    profiles[alias] = host
+  end
+  reorder()
+
+  if selected and not profiles[selected] then
+    selected = M.local_id() or order[1]
+  end
+  if session_filter ~= "*" and not profiles[session_filter or ""] then
+    session_filter = nil
+  end
+  -- One host becoming several is what turns the combined view on, exactly as
+  -- it is when several are configured.
+  if #order > 1 and (not was_multiple or not session_filter) then
+    session_filter = "*"
+  elseif #order <= 1 then
+    session_filter = selected
+  end
+  for _, fn in ipairs(listeners) do
+    pcall(fn, profiles[selected])
+  end
+  return removed
 end
 
 ---@return paseo.Host[]
@@ -284,8 +480,13 @@ function M.update(id, fields)
     return
   end
   if fields.server_id then
-    for _, other in pairs(profiles) do
-      if other ~= host and other.server_id == fields.server_id then
+    for alias, other in pairs(profiles) do
+      if other ~= host and other.discovered and not host.discovered and other.server_id == fields.server_id then
+        -- Discovered before the configured host connected and said who it is.
+        -- The configuration wins; the duplicate goes.
+        profiles[alias], discovered[alias] = nil, nil
+        reorder()
+      elseif other ~= host and other.server_id == fields.server_id then
         fields = vim.tbl_extend("force", fields, {
           status = "error",
           error = ("serverId %s is already configured as %s"):format(fields.server_id, other.id),
@@ -362,6 +563,7 @@ end
 
 function M.reset()
   profiles, order, selected, session_filter = {}, {}, nil, nil
+  discovered = {}
 end
 
 return M

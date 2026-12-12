@@ -21,6 +21,7 @@ import { voiceOps } from "./bridge-voice.ts";
 import { emit } from "./bridge-io.ts";
 import { subagentOps } from "./bridge-subagents.ts";
 import { backgroundOps } from "./bridge-background.ts";
+import { describeHosts, hostOps } from "./bridge-hosts.ts";
 
 /** stdout IS the protocol, so asserting on it is asserting on the wire. */
 function captureStdout(run: () => void): string[] {
@@ -1734,4 +1735,95 @@ test("checkout.worktrees: the project's other worktrees, newest first", async ()
   features = {};
   const none: any = await ops["checkout.worktrees"]({ op: "checkout.worktrees", cwd: "/repo" });
   assert.deepEqual([none.supported, none.worktrees], [false, []]);
+});
+
+test("hosts: the daemon's directory reaches Lua without its secrets", async () => {
+  const directory = {
+    self: { serverId: "srv_self", label: "laptop" },
+    hosts: [
+      {
+        registrationId: "reg_1",
+        serverId: "srv_pc",
+        label: "desktop",
+        source: { id: "relay", key: "k" },
+        metadata: {},
+        enabled: true,
+        status: "online",
+        targetDescription: "relay",
+        lastOnlineAt: null,
+        nextRetryAt: null,
+        error: null,
+        // Whatever else a daemon adds stays behind.
+        offer: "https://app/#offer=SECRET",
+      },
+      {
+        registrationId: "reg_2",
+        serverId: null,
+        label: "",
+        enabled: false,
+        status: "error",
+        error: { code: "auth", message: "bad password" },
+      },
+    ],
+  };
+  const described = describeHosts(directory);
+  assert.deepEqual(described.self, { serverId: "srv_self", label: "laptop" });
+  assert.deepEqual(described.hosts[0], {
+    registrationId: "reg_1",
+    serverId: "srv_pc",
+    label: "desktop",
+    enabled: true,
+    status: "online",
+    error: null,
+    target: "relay",
+  });
+  assert.deepEqual(
+    [described.hosts[1].serverId, described.hosts[1].label, described.hosts[1].enabled, described.hosts[1].error],
+    [null, null, false, "bad password"],
+  );
+  assert.equal(JSON.stringify(described).includes("SECRET"), false);
+
+  let features: Record<string, boolean> = { connectedHosts: true };
+  let observer: any = null;
+  let released = false;
+  const ctx = new BridgeConnection();
+  ctx.raw = (() => ({
+    getLastServerInfoMessage: () => ({ features }),
+    listHosts: async () => directory,
+    observeHosts: () => ({
+      subscribe(o: any) {
+        observer = o;
+        return () => {};
+      },
+      ready: Promise.resolve({ ...directory, subscriptionId: "sub" }),
+      release: async () => {
+        released = true;
+      },
+    }),
+  })) as any;
+  const ops = hostOps(ctx);
+  const listed: any = await ops["hosts.list"]({ op: "hosts.list" });
+  assert.equal(listed.hosts.length, 2);
+
+  const followed: any = await ops["hosts.follow"]({ op: "hosts.follow" });
+  assert.equal(followed.supported, true);
+  assert.equal(followed.hosts[0].serverId, "srv_pc");
+  const lines = captureStdout(() => {
+    // The first snapshot is the reply, not an event.
+    observer.snapshot({ ...directory, subscriptionId: "sub" });
+    observer.update({ type: "hosts.changed", payload: { subscriptionId: "sub", directory: { ...directory, hosts: [] } } });
+    observer.update({ type: "something.else", payload: {} });
+    // A later snapshot is a reconnect, pushed like any change.
+    observer.snapshot({ ...directory, subscriptionId: "sub" });
+  });
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line)).map((m) => [m.event, m.hosts.length]),
+    [["hosts", 0], ["hosts", 2]],
+  );
+  await ctx.close();
+  assert.equal(released, true);
+
+  features = {};
+  assert.deepEqual(await ops["hosts.list"]({ op: "hosts.list" }), { supported: false, self: null, hosts: [] });
+  assert.deepEqual(await ops["hosts.follow"]({ op: "hosts.follow" }), { supported: false, self: null, hosts: [] });
 });

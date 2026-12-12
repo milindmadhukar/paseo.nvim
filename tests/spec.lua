@@ -31,6 +31,7 @@ local files = {
   "prompt",
   "daemon",
   "bridge",
+  "hosts",
   "image",
   "registry",
   "ref",
